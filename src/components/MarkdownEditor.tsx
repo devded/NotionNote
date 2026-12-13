@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { Annotation, EditorState, Prec, Transaction, type Range } from "@codemirror/state";
+import { Annotation, EditorState, Prec, StateField, Transaction, type Range } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -13,6 +13,7 @@ import {
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentUnit, syntaxTree } from "@codemirror/language";
+import { parseTable, tsvToTable } from "@/lib/table";
 
 export interface MarkdownEditorHandle {
   focus(): void;
@@ -71,6 +72,56 @@ class CheckboxWidget extends WidgetType {
     return false; // let the mousedown handler below toggle it
   }
 }
+
+class TableWidget extends WidgetType {
+  constructor(readonly src: string) {
+    super();
+  }
+  eq(other: TableWidget) {
+    return other.src === this.src;
+  }
+  toDOM() {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table";
+    const table = wrap.appendChild(document.createElement("table"));
+    parseTable(this.src).forEach((cells, i) => {
+      const tr = table.appendChild(document.createElement("tr"));
+      for (const c of cells) tr.appendChild(document.createElement(i ? "td" : "th")).textContent = c;
+    });
+    return wrap;
+  }
+  ignoreEvent() {
+    return false; // mousedown below puts the caret in, revealing the raw rows
+  }
+}
+
+/** Tables render as a grid unless the selection touches them. Block
+ *  decorations must come from a state field, not the view plugin. */
+function tableDecorations(state: EditorState): DecorationSet {
+  const out: Range<Decoration>[] = [];
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name !== "Table") return;
+      const from = state.doc.lineAt(node.from).from;
+      const to = state.doc.lineAt(node.to).to;
+      if (!state.selection.ranges.some((r) => r.to >= from && r.from <= to)) {
+        const widget = new TableWidget(state.sliceDoc(from, to));
+        out.push(Decoration.replace({ widget, block: true }).range(from, to));
+      }
+      return false;
+    },
+  });
+  return Decoration.set(out);
+}
+
+const tables = StateField.define<DecorationSet>({
+  create: tableDecorations,
+  update: (deco, tr) =>
+    tr.docChanged || tr.selection || syntaxTree(tr.startState) !== syntaxTree(tr.state)
+      ? tableDecorations(tr.state)
+      : deco,
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 const hide = Decoration.replace({});
 const done = Decoration.mark({ class: "cm-md-done" });
@@ -225,11 +276,19 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             EditorView.lineWrapping,
             placeholder ? placeholderExt(placeholder) : [],
             livePreview,
+            tables,
             baseTheme,
             EditorView.domEventHandlers({
               // Toggle "[ ]" <-> "[x]" without moving the caret onto the line.
               mousedown: (e, v) => {
                 const el = e.target as HTMLElement;
+                const table = el.closest?.(".cm-md-table");
+                if (table) {
+                  e.preventDefault();
+                  v.focus();
+                  v.dispatch({ selection: { anchor: v.posAtDOM(table) } });
+                  return true;
+                }
                 if (!el.classList?.contains("cm-md-task")) return false;
                 e.preventDefault();
                 const pos = v.posAtDOM(el);
@@ -239,6 +298,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                 return true;
               },
               paste: (e, v) => {
+                // Cells copied from Notion/Sheets/Excel arrive tab-separated.
+                const table = tsvToTable(e.clipboardData?.getData("text/plain") ?? "");
+                if (table) {
+                  e.preventDefault();
+                  v.dispatch(v.state.replaceSelection(table + "\n"));
+                  return true;
+                }
                 const { from, to } = v.state.selection.main;
                 return cb.current.onPaste?.(e, { from, to }) ?? false;
               },

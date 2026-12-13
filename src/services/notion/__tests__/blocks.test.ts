@@ -187,3 +187,35 @@ describe("fenced code keeps its indentation", () => {
     expect(blocksToText(blocks)).toBe(original);
   });
 });
+
+describe("tables", () => {
+  const md = "intro\n| Name | Qty |\n| --- | ---: |\n| a\\|b | 1 |\n| c |\nafter";
+
+  it("maps a pipe table to one Notion table block with rows", () => {
+    const blocks = contentToBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["paragraph", "table", "paragraph"]);
+    const { table } = blocks[1];
+    expect(table.table_width).toBe(2);
+    expect(table.has_column_header).toBe(true);
+    const cells = table.children.map((r: any) =>
+      r.table_row.cells.map((c: any[]) => c.map((t) => t.text.content).join("")),
+    );
+    expect(cells).toEqual([["Name", "Qty"], ["a|b", "1"], ["c", ""]]);
+  });
+
+  it("round-trips through blocks, escaping pipes", () => {
+    const text = blocksToText(contentToBlocks(md));
+    expect(text).toBe("intro\n| Name | Qty |\n| --- | --- |\n| a\\|b | 1 |\n| c |  |\nafter");
+    expect(normalizeForCompare(text)).toBe(normalizeForCompare(md));
+  });
+
+  it("reads fetched Notion tables (rows in b.children)", () => {
+    const row = (...c: string[]) => ({ type: "table_row", table_row: { cells: c.map((t) => [{ plain_text: t }]) } });
+    const b = { type: "table", table: { table_width: 2 }, children: [row("h1", "h2"), row("x", "y")] };
+    expect(blocksToText([b])).toBe("| h1 | h2 |\n| --- | --- |\n| x | y |");
+  });
+
+  it("leaves pipe lines without a delimiter row as paragraphs", () => {
+    expect(contentToBlocks("| not a table\n| still not").map((b) => b.type)).toEqual(["paragraph", "paragraph"]);
+  });
+});

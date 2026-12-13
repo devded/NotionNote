@@ -190,4 +190,8 @@
   background-color: var(--primary);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
 }
+.note-md .cm-md-table { overflow-x: auto; padding: 0.25em 0; cursor: text; }
+.note-md .cm-md-table table { border-collapse: collapse; font-size: 0.95em; }
+.note-md .cm-md-table :is(th, td) { border: 1px solid var(--border); padding: 0.3em 0.75em; text-align: left; vertical-align: top; }
+.note-md .cm-md-table th { background: var(--muted); font-weight: 600; }
 .note-md .cm-md-done { text-decoration: line-through; color: var(--muted-foreground); }

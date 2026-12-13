@@ -7,6 +7,7 @@ import {
   stripImages,
   type ImageInfo,
 } from "@/lib/images";
+import { isDelimiterRow, isTableRow, parseTable, tableText } from "@/lib/table";
 import type { Note, RemoteNote } from "@/types/note";
 
 function pageToNote(page: any): Note {
@@ -205,9 +206,20 @@ export function blocksToText(blocks: any[], depth = 0): string {
       case "quote":
         lines.push(`> ${text}`);
         break;
+      case "table": {
+        const rows = childrenOf(b).map((r: any) =>
+          (r.table_row?.cells ?? []).map((c: any[]) => c.map((t) => t.plain_text ?? t.text?.content ?? "").join("")),
+        );
+        // Markdown always has a header row; Notion tables without one gain it.
+        if (rows.length) lines.push(tableText(rows));
+        break;
+      }
       default:
         lines.push(text);
     }
+    // ponytail: tables nested in Notion lists come out top-level; markdown
+    // tables can't be indented under a list item here.
+    if (b.type === "table") continue;
     if (pad && lines.length > before) lines[lines.length - 1] = pad + lines[lines.length - 1];
     const kids = childrenOf(b);
     if (kids.length) lines.push(blocksToText(kids, depth + 1));
@@ -232,7 +244,7 @@ async function listChildren(pageId: string, depth = 0): Promise<any[]> {
   // Child pages/databases also report has_children; only list items nest.
   if (depth < MAX_DEPTH) {
     for (const b of blocks) {
-      if (b.has_children && CAN_NEST.has(b.type)) b.children = await listChildren(b.id, depth + 1);
+      if (b.has_children && (CAN_NEST.has(b.type) || b.type === "table")) b.children = await listChildren(b.id, depth + 1);
     }
   }
   return blocks;
@@ -285,6 +297,7 @@ interface LineNode {
 
 /** Block type a (trimmed) line maps to, ignoring image uploads. */
 function lineType(text: string): string {
+  if (text.includes("\n")) return "table";
   if (parseImageLine(text)) return "image";
   if (/^#{1,3} /.test(text)) return "heading";
   if (TASK.test(text)) return "to_do";
@@ -298,14 +311,24 @@ function lineType(text: string): string {
  * Parse content into a tree by indentation (2 spaces or a tab per level, as
  * Tab inserts in the editor). Depth jumps are clamped to one level deeper,
  * capped at MAX_DEPTH, and nothing nests under headings or images. Lines
- * inside ``` fences stay top-level with their indentation intact.
+ * inside ``` fences stay top-level with their indentation intact. A pipe
+ * table (header + delimiter row + rows) becomes one top-level node whose
+ * text holds all its rows.
  */
 function parseTree(content: string): LineNode[] {
   const roots: LineNode[] = [];
   const stack: LineNode[] = []; // ancestors of the next line, by depth
   let inFence = false;
-  for (const raw of content.split("\n")) {
-    const line = raw.replace(/\s+$/, "");
+  const all = content.split("\n");
+  for (let i = 0; i < all.length; i++) {
+    const line = all[i].replace(/\s+$/, "");
+    if (!inFence && /^\|/.test(line) && isDelimiterRow(all[i + 1] ?? "")) {
+      const rows = [line];
+      while (i + 1 < all.length && isTableRow(all[i + 1])) rows.push(all[++i].trim());
+      roots.push({ text: rows.join("\n"), children: [] });
+      stack.length = 0;
+      continue;
+    }
     if (!line.trim()) continue;
     const fence = line.trimStart().startsWith("```");
     if (inFence || fence) {
@@ -339,6 +362,24 @@ function lineToBlock(text: string, uploads?: Map<string, string>): any {
     type,
     [type]: { rich_text: plainToRichText(t) },
   });
+  if (text.includes("\n")) {
+    const rows = parseTable(text);
+    const width = Math.max(...rows.map((r) => r.length));
+    return {
+      object: "block",
+      type: "table",
+      table: {
+        table_width: width,
+        has_column_header: true,
+        has_row_header: false,
+        children: rows.map((r) => ({
+          object: "block",
+          type: "table_row",
+          table_row: { cells: Array.from({ length: width }, (_, j) => plainToRichText(r[j] ?? "")) },
+        })),
+      },
+    };
+  }
   const image = imageBlock(parseImageLine(text), uploads);
   if (image) return image;
   if (text.startsWith("### ")) return mk("heading_3", text.slice(4));
